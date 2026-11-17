@@ -12,7 +12,7 @@
 
   gtag('config', 'G-44MF6BVZCK');
 </script>
-    
+
 <title>PyStudio.ARnc - Python Live Studio</title>
 
 <script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
@@ -357,7 +357,7 @@ button:hover{
 </header>
 
 <div class="toolbar">
-    <button class="run" onclick="runPython()">▶ Run Python</button>
+    <button class="run" onclick="runPython(true)">▶ Run Python</button>
     <button type="button" id="liveToggle" aria-pressed="false" onclick="toggleLivePreview()">⚡ Live Preview: OFF</button>
     <button class="stop" onclick="stopPython()">■ Stop</button>
     <button class="clear" onclick="clearOutput()">⌫ Clear Output</button>
@@ -535,7 +535,7 @@ codeBox.addEventListener("keydown",function(e){
 
     if((e.ctrlKey || e.metaKey) && e.key === "Enter"){
         e.preventDefault();
-        runPython();
+        runPython(true);
     }
 
 });
@@ -552,27 +552,28 @@ function toggleLivePreview(){
     }
 }
 
-async function runPython(){
+let pendingRerun=false;
+async function runPython(manual){
+
+    if(manual!==true)manual=false;
 
     if(running){
-        executionVersion++;
+        /* a run is in progress: remember to run again with the latest code */
+        pendingRerun=true;
         return;
     }
 
     if(!pyodide){
-
-        outputBox.textContent =
-            "Python engine is still loading...\nPlease wait.";
-
+        outputBox.textContent = "Python engine is still loading...\nPlease wait.";
         return;
     }
 
     running = true;
-    const thisExecution = ++executionVersion;
-
     const startTime = performance.now();
-
-    outputBox.textContent = "Running Python...\n";
+    outputBox.textContent = "";
+    document.getElementById("runTime").textContent = "Running...";
+    let hadError = false;
+    let g = null;
 
     try{
 
@@ -580,41 +581,55 @@ async function runPython(){
 
         pyodide.setStdout({
             batched: function(text){
-                outputBox.textContent += text;
+                outputBox.textContent += text + "\n";
                 outputBox.scrollTop = outputBox.scrollHeight;
             }
         });
 
         pyodide.setStderr({
             batched: function(text){
-                outputBox.textContent += "ERROR: " + text;
+                outputBox.textContent += text + "\n";
             }
         });
 
-        await pyodide.runPythonAsync(code);
+        /* input() support: asks only on a manual run (not while typing in live mode) */
+        pyodide.setStdin({
+            stdin: function(){
+                if(!manual) return undefined;
+                const v = prompt("Python input():");
+                return v === null ? undefined : v;
+            }
+        });
 
-        if(thisExecution !== executionVersion) return;
+        /* auto-load packages used by import statements (numpy, pandas, ...) */
+        try{ await pyodide.loadPackagesFromImports(code); }catch(e){}
 
-        const elapsed =
-            (performance.now() - startTime).toFixed(0);
-
-        document.getElementById("runTime").textContent =
-            elapsed + " ms";
-
-        updatePreview(outputBox.textContent);
+        /* fresh namespace for every run so old variables never leak */
+        g = pyodide.globals.get("dict")();
+        g.set("__name__","__main__");
+        await pyodide.runPythonAsync(code,{globals:g});
 
     }catch(error){
 
-        if(thisExecution !== executionVersion) return;
-        outputBox.textContent +=
-            "\n\n❌ Python Error:\n" + error;
-
-        document.getElementById("runTime").textContent =
-            "Error";
+        hadError = true;
+        let msg = String(error && error.message ? error.message : error);
+        msg = msg.split("\n").filter(l=>!/\/lib\/python|pyodide\/|_pyodide|File "<exec>", line \d+, in <module>$/.test(l.trim()) || /File "<exec>"/.test(l)).join("\n").trim();
+        if(outputBox.textContent && !outputBox.textContent.endsWith("\n")) outputBox.textContent += "\n";
+        outputBox.textContent += "\n❌ " + msg + "\n";
 
     }finally{
 
+        try{ if(g) g.destroy(); }catch(e){}
         running = false;
+        document.getElementById("runTime").textContent =
+            hadError ? "Error" : (performance.now() - startTime).toFixed(0) + " ms";
+        if(!outputBox.textContent) outputBox.innerHTML = '<span class="outputEmpty">(Program produced no output.)</span>';
+        updatePreview(outputBox.textContent);
+
+        if(pendingRerun){
+            pendingRerun = false;
+            if(livePreviewEnabled) setTimeout(()=>runPython(),0);
+        }
     }
 }
 
